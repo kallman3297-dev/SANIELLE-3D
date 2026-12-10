@@ -112,7 +112,9 @@ export function montar(cont, { estado, guardar, ir }) {
         const ctx = c.getContext('2d', { willReadFrequently: true });
         ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, m.W, m.H);
         ctx.drawImage(imagen, 0, 0, m.W, m.H);
-        colores = regionesDeColor(ctx.getImageData(0, 0, m.W, m.H), { anchoMM: d.ancho, colores: d.colores, detalle: 'mucho' });
+        // Un solo color: la imagen en dos tonos; lo oscuro sale en relieve del mismo rollo.
+        const mono = d.colores === 1;
+        colores = regionesDeColor(ctx.getImageData(0, 0, m.W, m.H), { anchoMM: d.ancho, colores: mono ? 2 : d.colores, detalle: 'mucho', fondoClaro: mono });
         colores.vista = rasterColores(colores);
         // Cada color de la imagen con el rollo más parecido (si no lo elegiste tú), sin repetir rollo:
         // antes dos colores podían caer en el mismo rollo (o todos, si tus rollos tienen el mismo color)
@@ -120,7 +122,8 @@ export function montar(cont, { estado, guardar, ir }) {
         // Solo se respetan los que escogiste a mano; los automáticos se vuelven a calcular.
         const aMano = (k) => d.rollosAMano?.[k] && rollo(d.rollos[k]);
         const usados = new Set(colores.paleta.map((_, k) => (aMano(k) ? d.rollos[k] : null)).filter(Boolean));
-        const pendientes = colores.paleta.map((p, k) => k).filter((k) => !aMano(k));
+        const pendientes = d.colores === 1 ? [] : colores.paleta.map((p, k) => k).filter((k) => !aMano(k));
+        if (d.colores === 1 && !rollo(d.rollos.mono)) d.rollos.mono = (estado.filamentos.find((f) => /blanco|natural/i.test(f.color)) || estado.filamentos[0])?.id || '';
         while (pendientes.length) {
           const libres = estado.filamentos.filter((f) => !usados.has(f.id));
           const lista = libres.length ? libres : estado.filamentos;
@@ -253,7 +256,7 @@ export function montar(cont, { estado, guardar, ir }) {
     const zonas = colores.zonas;
     const extras = [{ ruta: '/cortes.svg', datos: svgCortes(r, d.holgura) },
       ...zonas.map((z, i) => ({ ruta: `/color${i}.svg`, datos: svgZonas(z.lazos, r.ancho, alto) }))];
-    const base = { ancho: r.ancho, alto, base: d.base, capa: d.capa, colores: zonas.length };
+    const base = { ancho: r.ancho, alto, base: d.base, capa: d.capa, colores: zonas.length, relieve: d.colores === 1 ? 1 : 0 };
     const fondo = await renderizar({ scad, extras, parametros: { ...base, parte: 'base' } });
     const mallasColor = [];
     for (let i = 0; i < zonas.length; i++) {
@@ -261,7 +264,7 @@ export function montar(cont, { estado, guardar, ir }) {
       mallasColor.push({ malla: m.malla, color: zonas[i].color });
       if (v !== version) return null;
     }
-    const rolloDe = (k) => rollo(d.rollos[k]) || estado.filamentos[0];
+    const rolloDe = (k) => (d.colores === 1 ? rollo(d.rollos.mono) : rollo(d.rollos[k])) || estado.filamentos[0];
     const nombreColor = (k) => `${rolloDe(k)?.color || colores.paleta[k].hex}`;
     const objetos = [];
     const copias = [];
@@ -425,8 +428,13 @@ export function montar(cont, { estado, guardar, ir }) {
       const paleta = res?.colores?.paleta || [];
       contenido.push(
         h('div', { class: 'grupo' }, h('span', { class: 'campo__etiqueta' }, 'Colores (el AMS Lite tiene 4)'),
-          chips([2, 3, 4].map((n) => [n, String(n)]), d.colores, cambio((v) => { d.colores = v; d.rollos = {}; d.rollosAMano = {}; }, { redibujar: true }))),
-        paleta.length ? h('div', { class: 'colores-rollo' }, paleta.map((p, k) => h('div', { class: 'colores-rollo__fila' },
+          chips([[1, '1 · relieve'], [2, '2'], [3, '3'], [4, '4']], d.colores, cambio((v) => { d.colores = v; d.rollos = {}; d.rollosAMano = {}; }, { redibujar: true })),
+          d.colores === 1 ? h('small', { class: 'campo__ayuda' }, `Todo de un solo rollo: la imagen sale en relieve (${d.capa} mm más alta) encima de las piezas y se ve con la luz. Sin cambios de color: se imprime más rápido.`) : null),
+        d.colores === 1 ? h('div', { class: 'colores-rollo' }, h('div', { class: 'colores-rollo__fila' },
+          h('span', { class: 'muestra', style: `background:${rollo(d.rollos.mono)?.colorHex || '#ccc'}` }), h('span', {}, 'Rollo'),
+          selector({ etiqueta: '', valor: d.rollos.mono || '', opciones: opcionesRollo, ancho: 'medio',
+            alCambiar: (v) => { d.rollos.mono = v; guardar(); lote = null; version++; pintarFormulario(); pintarVista(); } }))) : null,
+        d.colores !== 1 && paleta.length ? h('div', { class: 'colores-rollo' }, paleta.map((p, k) => h('div', { class: 'colores-rollo__fila' },
           h('span', { class: 'muestra', style: `background:${p.hex}` }),
           h('span', {}, k === res.colores.fondo ? 'Fondo' : `Color ${k + 1}`),
           selector({ etiqueta: '', valor: d.rollos[k] || '', opciones: opcionesRollo, ancho: 'medio',

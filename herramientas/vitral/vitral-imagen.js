@@ -3,9 +3,11 @@
 
 export const DETALLES = {
   // área mínima de una celda en mm², pasadas de limpieza y qué tanto se redondean las orillas (mm)
-  poco: { area: 40, filtro: 2, redondeo: 1.2, nombre: 'Poco' },
-  medio: { area: 14, filtro: 1, redondeo: 0.8, nombre: 'Medio' },
-  mucho: { area: 5, filtro: 1, redondeo: 0.5, nombre: 'Mucho' },
+  // pieza: tamaño de los pedacitos donde hay detalle (mm²); umbral: qué tanto debe cambiar el tono en la
+  // orilla entre dos pedacitos del mismo color para que sigan separados; maximo: la celda más grande (mm²).
+  poco: { area: 40, filtro: 2, redondeo: 1.2, pieza: 80, umbral: 4, maximo: 40000, nombre: 'Poco' },
+  medio: { area: 14, filtro: 1, redondeo: 0.8, pieza: 32, umbral: 2.5, maximo: 20000, nombre: 'Medio' },
+  mucho: { area: 8, filtro: 1, redondeo: 0.5, pieza: 16, umbral: 1.6, maximo: 10000, nombre: 'Mucho' },
 };
 export const MAX_PX = 640;
 const CELDA_MINIMA_MM2 = 1.5; // pedacitos más chicos que esto se rellenan de línea
@@ -248,6 +250,156 @@ function cuantizarDetalle(lab, opaco, img, k, azar, exponente = 0.5) {
   rgb.forEach((s, c) => { if (s[3]) { mapa[c] = paleta.length; paleta.push([s[0] / s[3], s[1] / s[3], s[2] / s[3]]); } });
   for (let i = 0; i < n; i++) if (etiquetas[i] >= 0) etiquetas[i] = mapa[etiquetas[i]];
   return { etiquetas, paleta };
+}
+
+// ——— Mosaico: pedacitos chicos donde hay detalle, celdas grandes donde es liso ———
+/**
+ * Superpixeles (SLIC): parte la imagen en pedacitos de unos S pixeles que siguen las orillas de lo
+ * que hay en la foto (no una cuadrícula). → etiqueta por pixel (-1 = transparente).
+ */
+function superpixeles(lab, opaco, W, H, S, compacidad = 10) {
+  S = Math.max(3, Math.round(S));
+  const centros = [];
+  for (let y = Math.floor(S / 2); y < H; y += S) for (let x = Math.floor(S / 2); x < W; x += S) {
+    const i = y * W + x;
+    centros.push([lab[i * 3], lab[i * 3 + 1], lab[i * 3 + 2], x, y]);
+  }
+  const n = W * H;
+  const etq = new Int32Array(n).fill(-1);
+  const dist = new Float32Array(n);
+  const m2 = (compacidad / S) ** 2;
+  for (let it = 0; it < 7; it++) {
+    dist.fill(Infinity);
+    centros.forEach((c, k) => {
+      const x0 = Math.max(0, Math.round(c[3] - S)), x1 = Math.min(W - 1, Math.round(c[3] + S));
+      const y0 = Math.max(0, Math.round(c[4] - S)), y1 = Math.min(H - 1, Math.round(c[4] + S));
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+        const i = y * W + x;
+        if (!opaco[i]) continue;
+        const dl = lab[i * 3] - c[0], da = lab[i * 3 + 1] - c[1], db = lab[i * 3 + 2] - c[2];
+        const dx = x - c[3], dy = y - c[4];
+        const D = dl * dl + da * da + db * db + (dx * dx + dy * dy) * m2;
+        if (D < dist[i]) { dist[i] = D; etq[i] = k; }
+      }
+    });
+    const suma = centros.map(() => [0, 0, 0, 0, 0, 0]);
+    for (let i = 0; i < n; i++) {
+      const k = etq[i];
+      if (k < 0) continue;
+      const s = suma[k];
+      s[0] += lab[i * 3]; s[1] += lab[i * 3 + 1]; s[2] += lab[i * 3 + 2]; s[3] += i % W; s[4] += Math.floor(i / W); s[5]++;
+    }
+    suma.forEach((s, k) => { if (s[5]) centros[k] = [s[0] / s[5], s[1] / s[5], s[2] / s[5], s[3] / s[5], s[4] / s[5]]; });
+  }
+  // Pedacitos sueltos de un superpixel se pegan al vecino.
+  return unirChicas(etq, W, H, Math.max(4, Math.round((S * S) / 5)));
+}
+
+/**
+ * Junta superpixeles vecinos del mismo color cuando su tono casi no cambia (cielo, pared lisa) y
+ * los deja separados donde la imagen tiene detalle (caras, carro, hojas). Las celdas que quedan muy
+ * chicas se pegan a la vecina más parecida.
+ * → { region (id de celda por pixel, -1 = fuera), et (color por pixel) }
+ */
+function mosaico(lab, et, sp, W, H, k, { umbral, maximo, minimo }) {
+  const { comp, color: spColor } = componentes(sp, W, H);
+  const nC = spColor.length;
+  const area = new Float64Array(nC), media = new Float64Array(nC * 3), votos = new Int32Array(nC * k);
+  for (let i = 0; i < comp.length; i++) {
+    const c = comp[i];
+    if (spColor[c] < 0) continue;
+    area[c]++; media[c * 3] += lab[i * 3]; media[c * 3 + 1] += lab[i * 3 + 1]; media[c * 3 + 2] += lab[i * 3 + 2];
+    if (et[i] >= 0) votos[c * k + et[i]]++;
+  }
+  const col = new Int32Array(nC).fill(-1);
+  for (let c = 0; c < nC; c++) {
+    if (!area[c]) continue;
+    media[c * 3] /= area[c]; media[c * 3 + 1] /= area[c]; media[c * 3 + 2] /= area[c];
+    let mejor = -1, max = 0;
+    for (let q = 0; q < k; q++) if (votos[c * k + q] > max) { max = votos[c * k + q]; mejor = q; }
+    col[c] = mejor;
+  }
+  // Orillas entre superpixeles: qué tan larga es y qué tanto cambia el tono justo ahí.
+  // En un degradado (cielo) casi no cambia de un pixel al de junto; en una orilla de verdad, sí.
+  const orillas = new Map(), salto = new Map();
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const p = y * W + x, a = comp[p];
+    if (col[a] < 0) continue;
+    for (const q of [x < W - 1 ? p + 1 : -1, y < H - 1 ? p + W : -1]) {
+      if (q < 0) continue;
+      const b = comp[q];
+      if (b === a || col[b] < 0) continue;
+      const clave = a < b ? a * nC + b : b * nC + a;
+      orillas.set(clave, (orillas.get(clave) || 0) + 1);
+      const d = Math.sqrt((lab[p * 3] - lab[q * 3]) ** 2 + (lab[p * 3 + 1] - lab[q * 3 + 1]) ** 2 + (lab[p * 3 + 2] - lab[q * 3 + 2]) ** 2);
+      salto.set(clave, (salto.get(clave) || 0) + d);
+    }
+  }
+  const padre = new Int32Array(nC);
+  for (let c = 0; c < nC; c++) padre[c] = c;
+  const raiz = (c) => { while (padre[c] !== c) { padre[c] = padre[padre[c]]; c = padre[c]; } return c; };
+  const dE = (a, b) => Math.sqrt((media[a * 3] - media[b * 3]) ** 2 + (media[a * 3 + 1] - media[b * 3 + 1]) ** 2 + (media[a * 3 + 2] - media[b * 3 + 2]) ** 2);
+  const unir = (a, b) => {
+    const t = area[a] + area[b];
+    for (let j = 0; j < 3; j++) media[a * 3 + j] = (media[a * 3 + j] * area[a] + media[b * 3 + j] * area[b]) / t;
+    if (area[b] > area[a]) col[a] = col[b];
+    area[a] = t; padre[b] = a;
+  };
+  const pares = [...orillas.keys()].map((cl) => { const a = Math.floor(cl / nC); return [a, cl - a * nC, salto.get(cl) / orillas.get(cl)]; });
+  pares.sort((p, q) => p[2] - q[2]);
+  // Del mismo color y sin orilla de verdad entre ellos: son la misma cosa, van juntos.
+  for (const [a0, b0, s0] of pares) {
+    const a = raiz(a0), b = raiz(b0);
+    if (a === b || col[a] !== col[b] || area[a] + area[b] > maximo || s0 > umbral) continue;
+    if (area[a] >= area[b]) unir(a, b); else unir(b, a);
+  }
+  // Celdas muy chicas: con la vecina de tono más parecido (aunque sea de otro color).
+  for (let pasada = 0; pasada < 4; pasada++) {
+    let cambios = 0;
+    const vecina = new Map();
+    for (const [a0, b0] of pares) {
+      const a = raiz(a0), b = raiz(b0);
+      if (a === b) continue;
+      for (const [x, y] of [[a, b], [b, a]]) {
+        if (area[x] >= minimo) continue;
+        const d = dE(x, y), v = vecina.get(x);
+        if (!v || d < v[1]) vecina.set(x, [y, d]);
+      }
+    }
+    for (const [x, [y]] of vecina) {
+      const a = raiz(x), b = raiz(y);
+      if (a === b || area[a] >= minimo) continue;
+      if (area[a] >= area[b]) unir(a, b); else unir(b, a);
+      cambios++;
+    }
+    if (!cambios) break;
+  }
+  const region = new Int32Array(comp.length).fill(-1), et2 = new Int32Array(comp.length).fill(-1);
+  const ids = new Int32Array(nC).fill(-1);
+  let siguiente = 0;
+  for (let i = 0; i < comp.length; i++) {
+    const c = comp[i];
+    if (col[c] < 0 && spColor[c] < 0) continue;
+    const r = raiz(c);
+    if (ids[r] < 0) ids[r] = siguiente++;
+    region[i] = ids[r]; et2[i] = col[r];
+  }
+  return { region, et: et2 };
+}
+
+/**
+ * Tonos de un solo color para el vitral monocromático: el más oscuro de la imagen es el color tal
+ * cual (resina con más pigmento) y los claros se van aclarando (más resina transparente).
+ */
+function tonosDe(hex, paleta) {
+  const base = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  const luz = paleta.map(([r, g, b]) => aLab(r, g, b)[0]);
+  const min = Math.min(...luz), max = Math.max(...luz);
+  return luz.map((L) => {
+    const t = max > min ? (L - min) / (max - min) : 0;   // 0 = el más oscuro, 1 = el más claro
+    const f = 0.12 + t * 0.78;                          // cuánto blanco lleva
+    return base.map((v) => v + (255 - v) * f);
+  });
 }
 
 /** Filtro de mayoría con un radio dado: redondea las orillas de las zonas. */
@@ -520,21 +672,61 @@ function simplificarLazo(l, tol) {
  * img: { width, height, data } ya al tamaño de trabajo (medidasTrabajo).
  * opciones: { anchoMM, colores, detalle, linea (mm), quitarFondo, semilla }
  */
-export function hacerVitral(img, { anchoMM = 120, colores = 6, detalle = 'medio', linea = 1.6, quitarFondo = false, lineasDelDibujo = false, unir = true, semilla: s = 7 } = {}) {
+export function hacerVitral(img, { anchoMM = 120, colores = 6, detalle = 'medio', linea = 1.6, quitarFondo = false, lineasDelDibujo = false, unir = true, semilla: s = 7, mosaico: conMosaico = !lineasDelDibujo, mono = null } = {}) {
   const W = img.width, H = img.height;
   const mm = anchoMM / W;                 // mm por pixel
-  const det = DETALLES[detalle] || DETALLES.medio;
   const azar = semilla(s);
   // 1) Colores (con las líneas del dibujo se pide uno más: el negro de las líneas)
   // Se suaviza sin perder orillas, se escogen colores sin olvidar lo chico y se redondean las zonas.
   const { lab: lab0, opaco } = aLabImagen(img);
   const radioSuave = Math.max(1, Math.min(3, Math.round(0.9 / mm)));
   const lab = suavizarLab(lab0, opaco, W, H, { radio: radioSuave, sigmaColor: 9, pasadas: 2 });
+  // Monocromático: los colores se escogen solo por lo claro u oscuro (luego se pintan en tonos de un color).
+  const labColor = mono ? lab.map((v, i) => (i % 3 ? 0 : v)) : lab;
+  // Detalle automático: qué tanto de la imagen son orillas (cambios fuertes de un pixel al de junto),
+  // medido en mm para que no dependa del tamaño. Mucho detalle → pedacitos más chicos.
+  let detalleUsado = DETALLES[detalle] ? detalle : 'medio';
+  let densidad = 0;
+  if (detalle === 'auto') {
+    let fuertes = 0, total = 0;
+    for (let y = 0; y < H - 1; y++) for (let x = 0; x < W - 1; x++) {
+      const p = y * W + x;
+      if (!opaco[p]) continue;
+      for (const q of [p + 1, p + W]) {
+        if (!opaco[q]) continue;
+        total++;
+        const dd = (labColor[p * 3] - labColor[q * 3]) ** 2 + (labColor[p * 3 + 1] - labColor[q * 3 + 1]) ** 2 + (labColor[p * 3 + 2] - labColor[q * 3 + 2]) ** 2;
+        if (dd > 36) fuertes++;
+      }
+    }
+    // orillas por mm² de imagen
+    densidad = total ? (fuertes / total) / mm : 0;
+    detalleUsado = densidad > 0.09 ? 'mucho' : densidad < 0.035 ? 'poco' : 'medio';
+  }
+  const det = DETALLES[detalleUsado];
   // Se pide un color más: el más oscuro puede volverse marco (con las líneas del dibujo, siempre;
   // en automático, solo si de veras es casi negro: sombras, llantas, cabello).
-  let { etiquetas: et, paleta } = cuantizarDetalle(lab, opaco, img, Math.max(2, Math.min(13, colores + 1)), azar);
+  let { etiquetas: et, paleta } = cuantizarDetalle(labColor, opaco, img, Math.max(2, Math.min(13, colores + 1)), azar);
+  if (mono) paleta = tonosDe(mono, paleta);
   const radioMayoria = Math.max(1, Math.min(4, Math.round(det.redondeo / mm)));
   for (let i = 0; i < det.filtro; i++) et = filtroMayoriaRadio(et, W, H, paleta.length, radioMayoria);
+  // Mosaico: la imagen se parte en pedacitos que siguen sus orillas; donde es lisa se juntan en
+  // celdas grandes y donde hay detalle (caras, hojas, un carro) se quedan chicos.
+  let regionMosaico = null;
+  if (conMosaico) {
+    // Primero las zonas de color (con orillas suaves, pixel por pixel); luego cada zona se parte en
+    // pedacitos solo donde por dentro tiene detalle.
+    const minimoPx = Math.max(4, Math.round(det.area / (mm * mm)));
+    et = unirChicas(et, W, H, minimoPx, paleta.map(([r, g, b]) => aLab(r, g, b)));
+    const zonas = componentes(et, W, H).comp;
+    const sp = superpixeles(labColor, opaco, W, H, Math.sqrt(det.pieza) / mm);
+    let maxSp = 0;
+    for (let i = 0; i < sp.length; i++) if (sp[i] > maxSp) maxSp = sp[i];
+    const pedazos = new Int32Array(W * H);
+    for (let i = 0; i < pedazos.length; i++) pedazos[i] = et[i] < 0 || sp[i] < 0 ? -1 : zonas[i] * (maxSp + 1) + sp[i];
+    const r = mosaico(labColor, et, pedazos, W, H, paleta.length, { umbral: det.umbral, maximo: det.maximo / (mm * mm), minimo: minimoPx });
+    regionMosaico = r.region; et = r.et;
+  }
   // Líneas del dibujo: el color más oscuro (si de veras es oscuro) se vuelve marco, no celda.
   const trazo = new Uint8Array(W * H);
   let oscuroEsMarco = false;
@@ -575,10 +767,14 @@ export function hacerVitral(img, { anchoMM = 120, colores = 6, detalle = 'medio'
       for (let i = 0; i < et.length; i++) if (color[comp[i]] === colorFondo && borde[comp[i]]) et[i] = -1;
     }
   }
-  // 3) Sin manchitas
-  const paletaLab = paleta.map(([r, g, b]) => aLab(r, g, b));
-  et = unirChicas(et, W, H, Math.max(4, Math.round(det.area / (mm * mm))), paletaLab);
-  const { comp: region } = componentes(et, W, H);
+  // 3) Sin manchitas (en mosaico ya se hizo al juntar los pedacitos)
+  let region;
+  if (regionMosaico) region = regionMosaico;
+  else {
+    const paletaLab = paleta.map(([r, g, b]) => aLab(r, g, b));
+    et = unirChicas(et, W, H, Math.max(4, Math.round(det.area / (mm * mm))), paletaLab);
+    region = componentes(et, W, H).comp;
+  }
   // 4) Rejilla con margen (afuera de la imagen = fuera) y líneas sobre cada orilla entre zonas
   const h = linea / mm / 2;                          // media línea en pixeles
   const M = Math.ceil(h) + 3;
@@ -687,7 +883,7 @@ export function hacerVitral(img, { anchoMM = 120, colores = 6, detalle = 'medio'
     if (dd < dCercano) { dCercano = dd; cercano = [px, py]; }
   }
   return {
-    W, H, mmPorPx: mm, anchoMM, altoMM: H * mm, linea,
+    W, H, mmPorPx: mm, anchoMM, altoMM: H * mm, linea, detalle: detalleUsado, densidad,
     paleta: paleta.map((c) => ({ rgb: c, hex: aHex(c) })),
     colorFondo,
     etiquetas: et, // color de cada pixel (-1 = fuera), para pintar la vista previa
@@ -704,7 +900,7 @@ export function hacerVitral(img, { anchoMM = 120, colores = 6, detalle = 'medio'
  * El color que más ocupa es el fondo: va en toda la pieza y los demás encima.
  * → { paleta, fondo, zonas: [{ color, lazos }], etiquetas, W, H, mmPorPx }
  */
-export function regionesDeColor(img, { anchoMM = 200, colores = 4, detalle = 'medio', semilla: s = 7, exponente = 0.75 } = {}) {
+export function regionesDeColor(img, { anchoMM = 200, colores = 4, detalle = 'medio', semilla: s = 7, exponente = 0.75, fondoClaro = false } = {}) {
   const W = img.width, H = img.height;
   const mm = anchoMM / W;
   const det = DETALLES[detalle] || DETALLES.medio;
@@ -718,7 +914,9 @@ export function regionesDeColor(img, { anchoMM = 200, colores = 4, detalle = 'me
   et = unirChicas(et, W, H, Math.max(4, Math.round(det.area / (mm * mm))), paleta.map(([r, g, b]) => aLab(r, g, b)));
   const cuenta = paleta.map(() => 0);
   for (const c of et) if (c >= 0) cuenta[c]++;
-  const fondo = cuenta.indexOf(Math.max(...cuenta));
+  // El fondo es el color que más ocupa (o el más claro, para el relieve de un solo color: lo oscuro sube).
+  const luzP = paleta.map(([r, g, b]) => aLab(r, g, b)[0]);
+  const fondo = fondoClaro ? luzP.indexOf(Math.max(...luzP)) : cuenta.indexOf(Math.max(...cuenta));
   for (let i = 0; i < et.length; i++) if (et[i] < 0) et[i] = fondo;
   const M = 3, PW = W + 2 * M, PH = H + 2 * M;
   const zonas = [];

@@ -9,6 +9,7 @@ alto = 150;       // mm
 base = 3;         // [1.6:0.2:6] grosor debajo de la imagen
 capa = 0.6;       // [0.4:0.2:1.2] la imagen (3 capas de 0.2 mm)
 colores = 0;      // cuántos colores hay además del fondo
+relieve = 0;      // 1 = un solo color: la imagen sale en relieve encima, no incrustada
 /* [Pieza que se dibuja] */
 parte = "base";   // [base, color, charola]
 indice = 0;       // qué color (con parte = "color")
@@ -24,8 +25,8 @@ module zona(k) import(str("color", k, ".svg"));
 module zona_sola(k) difference() { zona(k); if (k > 0) for (j = [0:k - 1]) zona(j); }
 
 if (parte == "base") difference() {
-  linear_extrude(base + capa) cortado();
-  if (colores > 0) translate([0, 0, base]) linear_extrude(capa + 1) for (k = [0:colores - 1]) zona(k);
+  linear_extrude(base + (relieve ? 0 : capa)) cortado();
+  if (colores > 0 && relieve == 0) translate([0, 0, base]) linear_extrude(capa + 1) for (k = [0:colores - 1]) zona(k);
 }
 if (parte == "color") translate([0, 0, base]) linear_extrude(capa) intersection() { cortado(); zona_sola(indice); }
 if (parte == "charola") {
