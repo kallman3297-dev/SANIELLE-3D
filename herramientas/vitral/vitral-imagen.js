@@ -7,7 +7,7 @@ export const DETALLES = {
   // orilla entre dos pedacitos del mismo color para que sigan separados; maximo: la celda más grande (mm²).
   poco: { area: 40, filtro: 2, redondeo: 1.2, pieza: 80, umbral: 4, maximo: 40000, nombre: 'Poco' },
   medio: { area: 14, filtro: 1, redondeo: 0.8, pieza: 32, umbral: 2.5, maximo: 20000, nombre: 'Medio' },
-  mucho: { area: 8, filtro: 1, redondeo: 0.5, pieza: 16, umbral: 1.6, maximo: 10000, nombre: 'Mucho' },
+  mucho: { area: 5, filtro: 1, redondeo: 0.5, pieza: 16, umbral: 1.6, maximo: 10000, nombre: 'Mucho' },
 };
 export const MAX_PX = 640;
 const CELDA_MINIMA_MM2 = 1.5; // pedacitos más chicos que esto se rellenan de línea
@@ -672,7 +672,7 @@ function simplificarLazo(l, tol) {
  * img: { width, height, data } ya al tamaño de trabajo (medidasTrabajo).
  * opciones: { anchoMM, colores, detalle, linea (mm), quitarFondo, semilla }
  */
-export function hacerVitral(img, { anchoMM = 120, colores = 6, detalle = 'medio', linea = 1.6, quitarFondo = false, lineasDelDibujo = false, unir = true, semilla: s = 7, mosaico: conMosaico = !lineasDelDibujo, mono = null } = {}) {
+export function hacerVitral(img, { anchoMM = 120, colores = 6, detalle = 'medio', linea = 1.6, quitarFondo = false, lineasDelDibujo = false, unir = true, semilla: s = 7, mosaico: conMosaico = false, mono = null } = {}) {
   const W = img.width, H = img.height;
   const mm = anchoMM / W;                 // mm por pixel
   const azar = semilla(s);

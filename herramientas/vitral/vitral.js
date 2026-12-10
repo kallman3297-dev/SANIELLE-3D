@@ -31,7 +31,7 @@ function porDefecto(estado) {
   const negro = estado.filamentos.find((r) => /negro/i.test(r.color)) || estado.filamentos[0];
   const claro = estado.filamentos.find((r) => /transparente|natural|claro/i.test(r.color)) || estado.filamentos[1] || estado.filamentos[0];
   return {
-    imagen: null, nombreImagen: '', anchoMM: 120, colores: 6, detalle: 'auto', quitarFondo: false, lineas: 'auto', mono: null,
+    imagen: null, nombreImagen: '', anchoMM: 120, colores: 6, detalle: 'medio', quitarFondo: false, lineas: 'auto', mono: null,
     linea: 1.6, alto: 3, fondo: 0, colgar: true, piezas: 1,
     rollos: { marco: negro?.id || '', fondo: claro?.id || '' },
   };
@@ -65,8 +65,7 @@ function cargarImagen(src) {
 export function montar(cont, { estado, guardar, ir }) {
   estado.vitral = { ...porDefecto(estado), ...(estado.vitral || {}) };
   const d = estado.vitral;
-  // Si nunca escogiste el detalle a mano, ahora es automático (según lo detallada que sea la imagen).
-  if (!d.detalleAMano) d.detalle = 'auto';
+  if (!DETALLES[d.detalle]) d.detalle = 'medio'; // el automático (mosaico) se quitó
   d.rollos = { ...porDefecto(estado).rollos, ...(d.rollos || {}) };
   const rollo = (id) => estado.filamentos.find((r) => r.id === id) || estado.filamentos[0];
 
@@ -391,7 +390,6 @@ export function montar(cont, { estado, guardar, ir }) {
 
   function seccionColores() {
     const paleta = resultado?.paleta || [];
-    const nombresDetalle = Object.fromEntries(Object.entries(DETALLES).map(([id, x]) => [id, x.nombre.toLowerCase()]));
     return seccion('Colores y detalle', 'Menos colores y menos detalle = celdas más grandes y fáciles de llenar.',
       h('div', { class: 'grupo' }, h('span', { class: 'campo__etiqueta' }, 'Estilo'),
         chips([['color', 'A colores'], ['mono', 'Un solo color (tonos)']], d.mono ? 'mono' : 'color',
@@ -405,11 +403,7 @@ export function montar(cont, { estado, guardar, ir }) {
       paleta.length ? h('div', { class: 'paleta' }, paleta.map((p, i) => h('span', { class: 'paleta__color', title: p.hex },
         h('span', { class: 'muestra', style: `background:${p.hex}` }), String(i + 1)))) : null,
       h('div', { class: 'grupo' }, h('span', { class: 'campo__etiqueta' }, 'Detalle'),
-        chips([['auto', 'Automático'], ...Object.entries(DETALLES).map(([id, x]) => [id, x.nombre])], d.detalle,
-          cambio((v) => { d.detalle = v; d.detalleAMano = v !== 'auto'; }, { redibujar: true })),
-        h('small', { class: 'campo__ayuda' }, d.detalle === 'auto'
-          ? `Se ajusta a tu imagen${resultado?.detalle ? `: esta lleva detalle ${nombresDetalle[resultado.detalle]}` : ''}. Donde hay detalle (caras, hojas) la parte en pedacitos; donde es liso, celdas grandes.`
-          : 'Donde hay detalle la parte en pedacitos; donde es liso, celdas grandes.')));
+        chips(Object.entries(DETALLES).map(([id, x]) => [id, x.nombre]), d.detalle, cambio((v) => { d.detalle = v; }, { redibujar: true }))));
   }
 
   function seccionMarco() {
