@@ -1,0 +1,7 @@
+Programas de terceros que usa Pez Lab (no hay que tocarlos):
+
+openscad/  OpenSCAD 2025.03.25 compilado a WebAssembly, con el motor rápido Manifold.
+           Viene del paquete oficial "openscad-playground" 2.4.0 (npm). Licencia GPL 2 o posterior
+           (texto en openscad/COPYING.txt). Código fuente: https://github.com/openscad/openscad
+three/     three.js 0.187 (visor 3D), solo las piezas que usa la app, en un archivo compacto.
+           Licencia MIT (three/LICENSE.txt). La lista de piezas está en three/entrada-del-paquete.js.

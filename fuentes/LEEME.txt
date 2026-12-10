@@ -1,0 +1,6 @@
+Tipografías gratuitas de Google Fonts (https://fonts.google.com), sin modificar.
+Licencia SIL Open Font License 1.1 (OFL) o Apache 2.0: se pueden usar en productos que vendas.
+El texto de cada licencia está en licencias.txt.
+
+trazo.json: 9 tipografías de un solo trazo (EMS, licencia OFL) para escribir con la pluma del kit de corte.
+La pluma dibuja líneas: con estas letras escribe cada letra de un trazo, en vez de solo el contorno.

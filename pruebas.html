@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="es-MX">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pruebas · Pez Lab</title>
+  <link rel="icon" href="icono-192.png" type="image/png">
+  <link rel="stylesheet" href="estilos.css">
+  <style>
+    .prueba { display: flex; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--linea); font-size: 14px; }
+    .prueba b { width: 22px; flex: none; }
+    .ok b { color: var(--agua); } .mal b { color: var(--peligro); }
+    .mal { background: #fff3f0; }
+  </style>
+</head>
+<body>
+  <main class="principal">
+    <h1 class="titulo-herr" id="titulo">Pruebas de fórmulas</h1>
+    <p class="subtitulo">Cada renglón compara el resultado del programa con una cuenta hecha a mano. Tarda unos segundos porque también prueba el motor 3D.</p>
+    <div class="tarjeta seccion" id="lista"></div>
+  </main>
+  <script type="module">
+    const titulo = document.getElementById('titulo');
+    const lista = document.getElementById('lista');
+    titulo.textContent = 'Corriendo pruebas…';
+    try {
+      // Import dinámico: si algún archivo del programa tiene un error, aquí se ve (antes la página se quedaba igual).
+      const { correr } = await import('./pruebas/casos.js');
+      const res = await correr(() => fetch('pruebas/ejemplo.gcode.3mf').then((r) => r.arrayBuffer()), {
+        cargarArchivo: (ruta) => fetch(ruta).then((r) => { if (!r.ok) throw new Error(`No existe ${ruta}`); return r.arrayBuffer(); }),
+        conOpenSCAD: true,
+      });
+      const malas = res.filter((r) => !r.ok).length;
+      titulo.textContent = malas ? `❌ ${malas} prueba(s) fallaron` : `✅ ${res.length} pruebas correctas`;
+      lista.replaceChildren(...res.map((r) => {
+        const fila = document.createElement('div');
+        fila.className = `prueba ${r.ok ? 'ok' : 'mal'}`;
+        const marca = document.createElement('b');
+        marca.textContent = r.ok ? '✓' : '✗';
+        const texto = document.createElement('span');
+        texto.textContent = `${r.nombre}${r.ok ? '' : ` — esperaba ${r.esperado}, salió ${r.obtenido}`}`;
+        fila.append(marca, texto);
+        return fila;
+      }));
+    } catch (e) {
+      console.error(e);
+      titulo.textContent = '❌ No se pudieron correr las pruebas';
+      lista.textContent = `Error: ${e.message}`;
+    }
+  </script>
+</body>
+</html>
