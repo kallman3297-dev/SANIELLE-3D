@@ -4,13 +4,15 @@ App de Sanielle 3D para pedidos, tickets, rollos, cotizaciones y diseños para l
 Es una app web instalable: en el iPhone se agrega a la pantalla de inicio desde Safari, y en la compu se instala desde Edge o Chrome. Funciona sin internet. Tus datos se quedan en el aparato donde la usas.
 Está publicada desde el repo `kallman3297-dev/SANIELLE-3D`.
 
-## Publicar en GitHub (se puede hacer desde el iPhone)
-El repo es `kallman3297-dev/SANIELLE-3D` (cuenta personal). En vez de subir 95 archivos, se sube **un solo zip** y GitHub lo publica solo.
-1. **Una sola vez**: en el repo, **Add file → Create new file**. En el nombre escribe `.github/workflows/publicar.yml` (las diagonales crean las carpetas), pega el texto de abajo y toca **Commit changes**.
-2. **Una sola vez**: **Settings → Pages** → en **Source** elige **GitHub Actions**.
-3. **Cada versión nueva**: **Add file → Upload files** → elige `sanielle-3d.zip` → **Commit changes**. Si ya había uno, se reemplaza.
-4. En la pestaña **Actions** aparece "Publicar Sanielle 3D"; en 1 o 2 minutos se pone en verde. El link está en **Settings → Pages** (Visit site).
-`BRIEF.txt` y `EMPIEZA-AQUI.txt` (tus notas para Claude) no van en el zip ni se suben.
+## Publicar en GitHub
+La app está en el repo `kallman3297-dev/SANIELLE-3D` (cuenta personal) y GitHub la publica desde la rama `main`
+(**Settings → Pages → Deploy from a branch → main → / (root)**). Claude puede subir las versiones nuevas directo al repo.
+
+**Si algún día quieres subirla tú solo, con un zip** (sin descomprimir nada):
+1. **Settings → Pages** → en **Source** cambia a **GitHub Actions**.
+2. **Add file → Create new file**, nombre `.github/workflows/publicar.yml`, pega el texto de abajo y **Commit changes**.
+3. **Add file → Upload files** → `sanielle-3d.zip` → **Commit changes**. En **Actions** se pone en verde y queda publicada.
+`BRIEF.txt` y `EMPIEZA-AQUI.txt` (tus notas para Claude) no se suben.
 
 ```yaml
 name: Publicar Sanielle 3D
