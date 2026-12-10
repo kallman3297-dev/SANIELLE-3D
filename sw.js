@@ -1,6 +1,6 @@
 // Guarda una copia del programa para que funcione sin internet.
 // Al publicar cambios, sube el número de VERSION para que se actualice.
-const VERSION = 'v3.0.1';
+const VERSION = 'v3.0.2';
 const ARCHIVOS = [
   './',
   './index.html',

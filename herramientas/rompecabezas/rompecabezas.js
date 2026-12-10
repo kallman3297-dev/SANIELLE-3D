@@ -114,13 +114,26 @@ export function montar(cont, { estado, guardar, ir }) {
         ctx.drawImage(imagen, 0, 0, m.W, m.H);
         colores = regionesDeColor(ctx.getImageData(0, 0, m.W, m.H), { anchoMM: d.ancho, colores: d.colores, detalle: 'mucho' });
         colores.vista = rasterColores(colores);
-        // Cada color de la imagen con el rollo más parecido (si no lo elegiste tú).
-        colores.paleta.forEach((p, k) => {
-          if (!rollo(d.rollos[k])) {
-            const mejor = [...estado.filamentos].sort((a, b) => distColor(a.colorHex || '#888888', p.hex) - distColor(b.colorHex || '#888888', p.hex))[0];
-            d.rollos[k] = mejor?.id || '';
+        // Cada color de la imagen con el rollo más parecido (si no lo elegiste tú), sin repetir rollo:
+        // antes dos colores podían caer en el mismo rollo (o todos, si tus rollos tienen el mismo color)
+        // y el 3MF salía de un solo color.
+        // Solo se respetan los que escogiste a mano; los automáticos se vuelven a calcular.
+        const aMano = (k) => d.rollosAMano?.[k] && rollo(d.rollos[k]);
+        const usados = new Set(colores.paleta.map((_, k) => (aMano(k) ? d.rollos[k] : null)).filter(Boolean));
+        const pendientes = colores.paleta.map((p, k) => k).filter((k) => !aMano(k));
+        while (pendientes.length) {
+          const libres = estado.filamentos.filter((f) => !usados.has(f.id));
+          const lista = libres.length ? libres : estado.filamentos;
+          let mejor = null;
+          for (const k of pendientes) for (const f of lista) {
+            const dd = distColor(f.colorHex || '#888888', colores.paleta[k].hex);
+            if (!mejor || dd < mejor.dd) mejor = { k, f, dd };
           }
-        });
+          if (!mejor) break;
+          d.rollos[mejor.k] = mejor.f.id;
+          usados.add(mejor.f.id);
+          pendientes.splice(pendientes.indexOf(mejor.k), 1);
+        }
       }
       if (v !== version) return;
       res = { r, colores, alto };
@@ -363,7 +376,7 @@ export function montar(cont, { estado, guardar, ir }) {
     ctx.drawImage(img, 0, 0, c.width, c.height);
     d.imagen = c.toDataURL('image/jpeg', 0.92);
     d.nombreImagen = nombre;
-    d.rollos = {};
+    d.rollos = {}; d.rollosAMano = {};
     imagen = null;
     guardar();
     pintarFormulario();
@@ -412,12 +425,12 @@ export function montar(cont, { estado, guardar, ir }) {
       const paleta = res?.colores?.paleta || [];
       contenido.push(
         h('div', { class: 'grupo' }, h('span', { class: 'campo__etiqueta' }, 'Colores (el AMS Lite tiene 4)'),
-          chips([2, 3, 4].map((n) => [n, String(n)]), d.colores, cambio((v) => { d.colores = v; d.rollos = {}; }, { redibujar: true }))),
+          chips([2, 3, 4].map((n) => [n, String(n)]), d.colores, cambio((v) => { d.colores = v; d.rollos = {}; d.rollosAMano = {}; }, { redibujar: true }))),
         paleta.length ? h('div', { class: 'colores-rollo' }, paleta.map((p, k) => h('div', { class: 'colores-rollo__fila' },
           h('span', { class: 'muestra', style: `background:${p.hex}` }),
           h('span', {}, k === res.colores.fondo ? 'Fondo' : `Color ${k + 1}`),
           selector({ etiqueta: '', valor: d.rollos[k] || '', opciones: opcionesRollo, ancho: 'medio',
-            alCambiar: (v) => { d.rollos[k] = v; guardar(); lote = null; version++; pintarVista(); } })))) : null,
+            alCambiar: (v) => { d.rollos[k] = v; d.rollosAMano = { ...(d.rollosAMano || {}), [k]: true }; guardar(); lote = null; version++; pintarVista(); } })))) : null,
         h('div', { class: 'grupo' }, h('span', { class: 'campo__etiqueta' }, 'Cómo se imprime'),
           chips([[false, 'Piezas sueltas en placas'], [true, 'Armado (se desprenden)']], d.armado, cambio((v) => { d.armado = v; }, { redibujar: true }))),
         h('div', { class: 'filas' },

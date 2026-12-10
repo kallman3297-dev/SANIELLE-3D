@@ -168,7 +168,7 @@ function suavizarLab(lab, opaco, W, H, { radio = 2, sigmaColor = 10, pasadas = 2
  * todos los colores), cada tono cuenta según la raíz de cuántos pixeles tiene. Así una cara, una
  * playera blanca o un pantalón verde también reciben su color.
  */
-function cuantizarDetalle(lab, opaco, img, k, azar) {
+function cuantizarDetalle(lab, opaco, img, k, azar, exponente = 0.5) {
   const n = opaco.length, d = img.data;
   const cajas = new Map();
   for (let i = 0; i < n; i++) {
@@ -187,9 +187,9 @@ function cuantizarDetalle(lab, opaco, img, k, azar) {
   for (const c of cajas.values()) {
     if (c[3] < minimo) continue;
     puntos.push([c[0] / c[3], c[1] / c[3], c[2] / c[3]]);
-    pesos.push(Math.sqrt(c[3]));
+    pesos.push(c[3] ** exponente);
   }
-  if (!puntos.length) for (const c of cajas.values()) { puntos.push([c[0] / c[3], c[1] / c[3], c[2] / c[3]]); pesos.push(Math.sqrt(c[3])); }
+  if (!puntos.length) for (const c of cajas.values()) { puntos.push([c[0] / c[3], c[1] / c[3], c[2] / c[3]]); pesos.push(c[3] ** exponente); }
   const d2 = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
   // k-means++ con pesos
   let total = pesos.reduce((s, w) => s + w, 0), r = azar() * total, j = 0;
@@ -704,13 +704,18 @@ export function hacerVitral(img, { anchoMM = 120, colores = 6, detalle = 'medio'
  * El color que más ocupa es el fondo: va en toda la pieza y los demás encima.
  * → { paleta, fondo, zonas: [{ color, lazos }], etiquetas, W, H, mmPorPx }
  */
-export function regionesDeColor(img, { anchoMM = 200, colores = 4, detalle = 'medio', semilla: s = 7 } = {}) {
+export function regionesDeColor(img, { anchoMM = 200, colores = 4, detalle = 'medio', semilla: s = 7, exponente = 0.75 } = {}) {
   const W = img.width, H = img.height;
   const mm = anchoMM / W;
   const det = DETALLES[detalle] || DETALLES.medio;
-  let { etiquetas: et, paleta } = cuantizar(img, Math.max(1, Math.min(12, colores)), semilla(s));
-  for (let i = 0; i < det.filtro; i++) et = filtroMayoria(et, W, H, paleta.length);
-  et = unirChicas(et, W, H, Math.max(4, Math.round(det.area / (mm * mm))));
+  // Igual que en el vitral: suavizar sin perder orillas y escoger colores sin que el fondo se lleve todos
+  // (aquí con menos empuje a lo chico: con 2 a 4 colores, lo grande manda).
+  const { lab: lab0, opaco } = aLabImagen(img);
+  const lab = suavizarLab(lab0, opaco, W, H, { radio: Math.max(1, Math.min(3, Math.round(0.9 / mm))), sigmaColor: 9, pasadas: 2 });
+  let { etiquetas: et, paleta } = cuantizarDetalle(lab, opaco, img, Math.max(1, Math.min(12, colores)), semilla(s), exponente);
+  const radioMayoria = Math.max(1, Math.min(4, Math.round(det.redondeo / mm)));
+  for (let i = 0; i < det.filtro; i++) et = filtroMayoriaRadio(et, W, H, paleta.length, radioMayoria);
+  et = unirChicas(et, W, H, Math.max(4, Math.round(det.area / (mm * mm))), paleta.map(([r, g, b]) => aLab(r, g, b)));
   const cuenta = paleta.map(() => 0);
   for (const c of et) if (c >= 0) cuenta[c]++;
   const fondo = cuenta.indexOf(Math.max(...cuenta));
