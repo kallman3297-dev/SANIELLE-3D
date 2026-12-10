@@ -403,7 +403,7 @@ export function montar(cont, { estado, guardar, ir }) {
     return seccion('Marco', 'Las líneas son las paredes de cada celda.',
       h('div', { class: 'grupo' }, h('span', { class: 'campo__etiqueta' }, 'Líneas'),
         chips([['auto', 'Automáticas (entre colores)'], ['dibujo', 'Las negras de mi dibujo']], d.lineas, cambio((v) => { d.lineas = v; }, { redibujar: true })),
-        h('small', { class: 'campo__ayuda' }, d.lineas === 'dibujo' ? 'Para dibujos con contorno negro, tipo libro para colorear: cada figura queda en su celda.' : 'Pone una línea donde cambia el color.')),
+        h('small', { class: 'campo__ayuda' }, d.lineas === 'dibujo' ? 'Para dibujos con contorno negro, tipo libro para colorear: cada figura queda en su celda.' : 'Pone una línea donde cambia el color. Lo casi negro (sombras, llantas, cabello) se vuelve parte del marco, como el plomo de un vitral de verdad.')),
       h('div', { class: 'filas' },
         campo({ etiqueta: 'Grosor de línea', tipo: 'milesimas', valor: Math.round(d.linea * 1000), sufijo: h('i', {}, 'mm'), ancho: 'chico', ayuda: 'De 1.2 a 4 mm', min: 1200,
           alCambiar: cambio((v) => { d.linea = Math.min(4, Math.max(1.2, v / 1000)); }) }),

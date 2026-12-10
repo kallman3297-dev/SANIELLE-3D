@@ -2,9 +2,10 @@
 // No usa nada del navegador: recibe los pixeles ({ width, height, data } RGBA) y regresa contornos en mm.
 
 export const DETALLES = {
-  poco: { area: 40, filtro: 2, nombre: 'Poco' },   // área mínima de una celda en mm² y pasadas de limpieza
-  medio: { area: 14, filtro: 1, nombre: 'Medio' },
-  mucho: { area: 5, filtro: 1, nombre: 'Mucho' },
+  // área mínima de una celda en mm², pasadas de limpieza y qué tanto se redondean las orillas (mm)
+  poco: { area: 40, filtro: 2, redondeo: 1.2, nombre: 'Poco' },
+  medio: { area: 14, filtro: 1, redondeo: 0.8, nombre: 'Medio' },
+  mucho: { area: 5, filtro: 1, redondeo: 0.5, nombre: 'Mucho' },
 };
 export const MAX_PX = 640;
 const CELDA_MINIMA_MM2 = 1.5; // pedacitos más chicos que esto se rellenan de línea
@@ -98,6 +99,181 @@ function cuantizar(img, k, azar) {
   return { etiquetas, paleta };
 }
 
+// ——— Para vitrales: colores que respetan los detalles chicos ———
+/** Color Lab de cada pixel (y si es opaco). */
+function aLabImagen(img) {
+  const n = img.width * img.height, d = img.data;
+  const lab = new Float32Array(n * 3), opaco = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    if (d[i * 4 + 3] < 128) continue;
+    opaco[i] = 1;
+    const [L, A, B] = aLab(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]);
+    lab[i * 3] = L; lab[i * 3 + 1] = A; lab[i * 3 + 2] = B;
+  }
+  return { lab, opaco };
+}
+
+/**
+ * Suaviza sin borrar orillas (filtro bilateral en Lab): las texturas y degradados finos se aplanan,
+ * pero la orilla entre dos cosas distintas (una cara contra el cielo) se queda. Así las celdas salen
+ * parejas en vez de llenas de manchitas.
+ */
+function suavizarLab(lab, opaco, W, H, { radio = 2, sigmaColor = 10, pasadas = 2 } = {}) {
+  let actual = lab;
+  const DX = [], DY = [], WE = [];
+  for (let dy = -radio; dy <= radio; dy++) for (let dx = -radio; dx <= radio; dx++) {
+    DX.push(dx); DY.push(dy); WE.push(Math.exp(-(dx * dx + dy * dy) / (2 * radio * radio)));
+  }
+  const nT = DX.length;
+  // exp() precalculado: el filtro corre varias veces más rápido (en el iPhone se nota).
+  const PASO = 0.25 * sigmaColor * sigmaColor, TOPE = 4096;
+  const tabla = new Float32Array(TOPE);
+  for (let t = 0; t < TOPE; t++) tabla[t] = Math.exp(-(t * PASO) / (2 * sigmaColor * sigmaColor));
+  for (let p = 0; p < pasadas; p++) {
+    const sig = new Float32Array(actual.length);
+    for (let y = 0; y < H; y++) {
+      const borde = y < radio || y >= H - radio;
+      for (let x = 0; x < W; x++) {
+        const i = y * W + x;
+        if (!opaco[i]) continue;
+        const i3 = i * 3, L = actual[i3], A = actual[i3 + 1], B = actual[i3 + 2];
+        let sL = 0, sA = 0, sB = 0, sw = 0;
+        const libre = !borde && x >= radio && x < W - radio;
+        for (let t = 0; t < nT; t++) {
+          let j;
+          if (libre) j = i + DY[t] * W + DX[t];
+          else {
+            const xx = x + DX[t], yy = y + DY[t];
+            if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+            j = yy * W + xx;
+          }
+          if (!opaco[j]) continue;
+          const j3 = j * 3, l2 = actual[j3], a2 = actual[j3 + 1], b2 = actual[j3 + 2];
+          const dl = l2 - L, da = a2 - A, db = b2 - B;
+          const q = ((dl * dl + da * da + db * db) / PASO) | 0;
+          if (q >= TOPE) continue;
+          const w = WE[t] * tabla[q];
+          sL += l2 * w; sA += a2 * w; sB += b2 * w; sw += w;
+        }
+        sig[i3] = sL / sw; sig[i3 + 1] = sA / sw; sig[i3 + 2] = sB / sw;
+      }
+    }
+    actual = sig;
+  }
+  return actual;
+}
+
+/**
+ * k-medias que no deja fuera lo chico: en vez de contar pixel por pixel (y que el cielo se lleve
+ * todos los colores), cada tono cuenta según la raíz de cuántos pixeles tiene. Así una cara, una
+ * playera blanca o un pantalón verde también reciben su color.
+ */
+function cuantizarDetalle(lab, opaco, img, k, azar) {
+  const n = opaco.length, d = img.data;
+  const cajas = new Map();
+  for (let i = 0; i < n; i++) {
+    if (!opaco[i]) continue;
+    const L = lab[i * 3], A = lab[i * 3 + 1], B = lab[i * 3 + 2];
+    const clave = (Math.round(L / 3) * 256 + Math.round(A / 3) + 128) * 256 + Math.round(B / 3) + 128;
+    let c = cajas.get(clave);
+    if (!c) { c = [0, 0, 0, 0]; cajas.set(clave, c); }
+    c[0] += L; c[1] += A; c[2] += B; c[3]++;
+  }
+  const etiquetas = new Int32Array(n).fill(-1);
+  if (!cajas.size) return { etiquetas, paleta: [] };
+  // Tonos con poquísimos pixeles son orillas o ruido: no cuentan para escoger colores.
+  const minimo = Math.max(2, n * 0.00003);
+  const puntos = [], pesos = [];
+  for (const c of cajas.values()) {
+    if (c[3] < minimo) continue;
+    puntos.push([c[0] / c[3], c[1] / c[3], c[2] / c[3]]);
+    pesos.push(Math.sqrt(c[3]));
+  }
+  if (!puntos.length) for (const c of cajas.values()) { puntos.push([c[0] / c[3], c[1] / c[3], c[2] / c[3]]); pesos.push(Math.sqrt(c[3])); }
+  const d2 = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
+  // k-means++ con pesos
+  let total = pesos.reduce((s, w) => s + w, 0), r = azar() * total, j = 0;
+  while (j < puntos.length - 1 && (r -= pesos[j]) > 0) j++;
+  const centros = [puntos[j].slice()];
+  const dmin = new Float64Array(puntos.length).fill(Infinity);
+  while (centros.length < Math.min(k, puntos.length)) {
+    const c = centros[centros.length - 1];
+    total = 0;
+    for (let q = 0; q < puntos.length; q++) { dmin[q] = Math.min(dmin[q], d2(puntos[q], c)); total += dmin[q] * pesos[q]; }
+    if (total <= 1e-9) break;
+    r = azar() * total; j = 0;
+    while (j < puntos.length - 1 && (r -= dmin[j] * pesos[j]) > 0) j++;
+    centros.push(puntos[j].slice());
+  }
+  const cercano = (p) => { let mejor = 0, md = Infinity; for (let c = 0; c < centros.length; c++) { const v = d2(p, centros[c]); if (v < md) { md = v; mejor = c; } } return mejor; };
+  const iterar = () => {
+    for (let it = 0; it < 20; it++) {
+      const suma = centros.map(() => [0, 0, 0, 0]);
+      puntos.forEach((p, q) => { const s = suma[cercano(p)], w = pesos[q]; s[0] += p[0] * w; s[1] += p[1] * w; s[2] += p[2] * w; s[3] += w; });
+      let mueve = 0;
+      suma.forEach((s, c) => { if (s[3]) { const nuevo = [s[0] / s[3], s[1] / s[3], s[2] / s[3]]; mueve += Math.abs(nuevo[0] - centros[c][0]) + Math.abs(nuevo[1] - centros[c][1]) + Math.abs(nuevo[2] - centros[c][2]); centros[c] = nuevo; } });
+      if (mueve < 0.05) break;
+    }
+  };
+  iterar();
+  // Dos colores casi iguales (cinco morados para un cielo) desperdician resina: uno se va
+  // al tono peor representado (el verde de un pantalón, el blanco de una playera).
+  for (let ronda = 0; ronda < k; ronda++) {
+    let par = -1;
+    for (let a = 0; a < centros.length && par < 0; a++) for (let b = a + 1; b < centros.length; b++) if (d2(centros[a], centros[b]) < 13 * 13) { par = b; break; }
+    if (par < 0) break;
+    let lejos = -1, peor = 0;
+    puntos.forEach((p, q) => {
+      let md = Infinity;
+      for (let c = 0; c < centros.length; c++) if (c !== par) md = Math.min(md, d2(p, centros[c]));
+      const v = md * pesos[q];
+      if (v > peor) { peor = v; lejos = q; }
+    });
+    let md = Infinity;
+    if (lejos >= 0) for (let c = 0; c < centros.length; c++) if (c !== par) md = Math.min(md, d2(puntos[lejos], centros[c]));
+    if (lejos < 0 || md < 14 * 14) break;
+    centros[par] = puntos[lejos].slice();
+    iterar();
+  }
+  const rgb = centros.map(() => [0, 0, 0, 0]);
+  const tmp = [0, 0, 0];
+  for (let i = 0; i < n; i++) {
+    if (!opaco[i]) continue;
+    tmp[0] = lab[i * 3]; tmp[1] = lab[i * 3 + 1]; tmp[2] = lab[i * 3 + 2];
+    const c = cercano(tmp); etiquetas[i] = c;
+    const s = rgb[c]; s[0] += d[i * 4]; s[1] += d[i * 4 + 1]; s[2] += d[i * 4 + 2]; s[3]++;
+  }
+  const mapa = new Int32Array(centros.length).fill(-1);
+  const paleta = [];
+  rgb.forEach((s, c) => { if (s[3]) { mapa[c] = paleta.length; paleta.push([s[0] / s[3], s[1] / s[3], s[2] / s[3]]); } });
+  for (let i = 0; i < n; i++) if (etiquetas[i] >= 0) etiquetas[i] = mapa[etiquetas[i]];
+  return { etiquetas, paleta };
+}
+
+/** Filtro de mayoría con un radio dado: redondea las orillas de las zonas. */
+function filtroMayoriaRadio(et, W, H, k, r) {
+  if (r <= 1) return filtroMayoria(et, W, H, k);
+  const out = new Int32Array(et.length);
+  const cuenta = new Int32Array(k + 1);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    cuenta.fill(0);
+    for (let dy = -r; dy <= r; dy++) {
+      const yy = y + dy;
+      if (yy < 0 || yy >= H) continue;
+      for (let dx = -r; dx <= r; dx++) {
+        if (dx * dx + dy * dy > r * r + r) continue;
+        const xx = x + dx;
+        if (xx < 0 || xx >= W) continue;
+        cuenta[et[yy * W + xx] + 1]++;
+      }
+    }
+    let mejor = et[y * W + x], max = cuenta[mejor + 1];
+    for (let c = 0; c <= k; c++) if (cuenta[c] > max) { max = cuenta[c]; mejor = c - 1; }
+    out[y * W + x] = mejor;
+  }
+  return out;
+}
+
 /** Cada pixel toma el color que más se repite a su alrededor (quita el ruido). */
 function filtroMayoria(et, W, H, k) {
   const out = new Int32Array(et.length);
@@ -141,7 +317,7 @@ function componentes(et, W, H) {
 }
 
 /** Une las zonas chiquitas a la vecina con la que comparten más orilla. */
-function unirChicas(et, W, H, minimo) {
+function unirChicas(et, W, H, minimo, colores = null) {
   for (let pasada = 0; pasada < 8; pasada++) {
     const { comp, color, area } = componentes(et, W, H);
     const nC = color.length;
@@ -160,6 +336,19 @@ function unirChicas(et, W, H, minimo) {
       const a = Math.floor(k / nC), b = k - a * nC;
       const m = mejor.get(a);
       if (!m || v > m[1] || (v === m[1] && area[b] > area[m[0]])) mejor.set(a, [b, v]);
+    }
+    // Con colores: entre las vecinas con buena orilla compartida, la de color más parecido
+    // (un pedacito de cara se va con la cara, no con el cabello que la rodea).
+    if (colores) {
+      const parecido = (a, b) => { const p = colores[color[a]], q = colores[color[b]]; return p && q ? (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2 + (p[2] - q[2]) ** 2 : Infinity; };
+      const elegida = new Map();
+      for (const [k, v] of vecinos) {
+        const a = Math.floor(k / nC), b = k - a * nC;
+        if (color[b] < 0 || v < mejor.get(a)[1] * 0.3) continue;
+        const e = elegida.get(a), dd = parecido(a, b);
+        if (!e || dd < e[1]) elegida.set(a, [b, dd]);
+      }
+      for (const [a, [b]] of elegida) mejor.set(a, [b, 0]);
     }
     if (!mejor.size) return et;
     const nuevoColor = color.slice();
@@ -337,15 +526,40 @@ export function hacerVitral(img, { anchoMM = 120, colores = 6, detalle = 'medio'
   const det = DETALLES[detalle] || DETALLES.medio;
   const azar = semilla(s);
   // 1) Colores (con las líneas del dibujo se pide uno más: el negro de las líneas)
-  let { etiquetas: et, paleta } = cuantizar(img, Math.max(2, Math.min(13, colores + (lineasDelDibujo ? 1 : 0))), azar);
-  for (let i = 0; i < det.filtro; i++) et = filtroMayoria(et, W, H, paleta.length);
+  // Se suaviza sin perder orillas, se escogen colores sin olvidar lo chico y se redondean las zonas.
+  const { lab: lab0, opaco } = aLabImagen(img);
+  const radioSuave = Math.max(1, Math.min(3, Math.round(0.9 / mm)));
+  const lab = suavizarLab(lab0, opaco, W, H, { radio: radioSuave, sigmaColor: 9, pasadas: 2 });
+  // Se pide un color más: el más oscuro puede volverse marco (con las líneas del dibujo, siempre;
+  // en automático, solo si de veras es casi negro: sombras, llantas, cabello).
+  let { etiquetas: et, paleta } = cuantizarDetalle(lab, opaco, img, Math.max(2, Math.min(13, colores + 1)), azar);
+  const radioMayoria = Math.max(1, Math.min(4, Math.round(det.redondeo / mm)));
+  for (let i = 0; i < det.filtro; i++) et = filtroMayoriaRadio(et, W, H, paleta.length, radioMayoria);
   // Líneas del dibujo: el color más oscuro (si de veras es oscuro) se vuelve marco, no celda.
   const trazo = new Uint8Array(W * H);
-  if (lineasDelDibujo && paleta.length > 1) {
+  let oscuroEsMarco = false;
+  if (paleta.length > 1) {
     const luz = paleta.map(([r, g, b]) => aLab(r, g, b)[0]);
     const oscuro = luz.indexOf(Math.min(...luz));
-    if (luz[oscuro] < 40) {
+    let cuenta = 0, opacos = 0;
+    for (let i = 0; i < et.length; i++) { if (et[i] >= 0) opacos++; if (et[i] === oscuro) cuenta++; }
+    oscuroEsMarco = lineasDelDibujo ? luz[oscuro] < 40 : luz[oscuro] < 28 && cuenta >= opacos * 0.015;
+    if (oscuroEsMarco) {
       for (let i = 0; i < et.length; i++) if (et[i] === oscuro) { trazo[i] = 1; et[i] = -2; }
+    } else if (paleta.length > colores) {
+      // No hubo negro que volver marco: se juntan los dos colores más parecidos (quedan los que pediste).
+      const labP = paleta.map(([r, g, b]) => aLab(r, g, b));
+      let pa = 0, pb = 1, md = Infinity;
+      for (let a = 0; a < labP.length; a++) for (let b2 = a + 1; b2 < labP.length; b2++) {
+        const v = (labP[a][0] - labP[b2][0]) ** 2 + (labP[a][1] - labP[b2][1]) ** 2 + (labP[a][2] - labP[b2][2]) ** 2;
+        if (v < md) { md = v; pa = a; pb = b2; }
+      }
+      const n = [0, 0];
+      for (let i = 0; i < et.length; i++) { if (et[i] === pa) n[0]++; else if (et[i] === pb) n[1]++; }
+      const t = n[0] + n[1] || 1;
+      paleta[pa] = paleta[pa].map((v, c) => (v * n[0] + paleta[pb][c] * n[1]) / t);
+      paleta.splice(pb, 1);
+      for (let i = 0; i < et.length; i++) { if (et[i] === pb) et[i] = pa; else if (et[i] > pb) et[i]--; }
     }
   }
   // 2) Fondo: el color que más toca la orilla, en las zonas que tocan la orilla
@@ -362,7 +576,8 @@ export function hacerVitral(img, { anchoMM = 120, colores = 6, detalle = 'medio'
     }
   }
   // 3) Sin manchitas
-  et = unirChicas(et, W, H, Math.max(4, Math.round(det.area / (mm * mm))));
+  const paletaLab = paleta.map(([r, g, b]) => aLab(r, g, b));
+  et = unirChicas(et, W, H, Math.max(4, Math.round(det.area / (mm * mm))), paletaLab);
   const { comp: region } = componentes(et, W, H);
   // 4) Rejilla con margen (afuera de la imagen = fuera) y líneas sobre cada orilla entre zonas
   const h = linea / mm / 2;                          // media línea en pixeles
